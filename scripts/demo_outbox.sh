@@ -13,6 +13,7 @@
 set -euo pipefail
 
 API_URL="${API_URL:-http://localhost:8080}"
+ANALYTICS_API_URL="${ANALYTICS_API_URL:-http://localhost:8001}"
 RABBITMQ_MGMT_URL="${RABBITMQ_MGMT_URL:-http://localhost:15672}"
 RABBITMQ_USER="${RABBITMQ_USER:-guest}"
 RABBITMQ_PASS="${RABBITMQ_PASS:-guest}"
@@ -102,15 +103,23 @@ if [ -z "$SPRINT_ID" ]; then
 fi
 log_info "Sprint criada para $TODAY (ID: $SPRINT_ID)"
 
-# 4. Adiciona Bloco à Sprint
-log_step "4. Adicionando Bloco de Matéria à Sprint e iniciando Sprint..."
+# 4. Adiciona dois Blocos à Sprint (bloco 1 para fluxo normal e bloco 2 para o teste de queda)
+log_step "4. Adicionando Blocos de Matéria à Sprint e iniciando Sprint..."
 BLOCK_RES=$(curl -s -X POST "${API_URL}/sprints/${SPRINT_ID}/blocks" \
   -H "Content-Type: application/json" \
   -H "$AUTH_HEADER" \
   -d "{\"subject_id\":\"${SUBJECT_ID}\",\"title\":\"Estudo de Mensageria AMQP\",\"position\":1,\"estimated_seconds\":1800}")
 
 BLOCK_ID=$(echo "$BLOCK_RES" | jq -r '.id')
-log_info "Bloco criado com sucesso (ID: $BLOCK_ID, Posição: 1)"
+log_info "Bloco 1 criado com sucesso (ID: $BLOCK_ID, Posição: 1)"
+
+BLOCK2_RES=$(curl -s -X POST "${API_URL}/sprints/${SPRINT_ID}/blocks" \
+  -H "Content-Type: application/json" \
+  -H "$AUTH_HEADER" \
+  -d "{\"subject_id\":\"${SUBJECT_ID}\",\"title\":\"Recuperação e Tolerância a Falhas\",\"position\":2,\"estimated_seconds\":1800}")
+
+BLOCK2_ID=$(echo "$BLOCK2_RES" | jq -r '.id')
+log_info "Bloco 2 criado com sucesso (ID: $BLOCK2_ID, Posição: 2)"
 
 # Transiciona status da sprint para in_progress
 curl -s -X PATCH "${API_URL}/sprints/${SPRINT_ID}" \
@@ -145,50 +154,75 @@ FINAL_ELAPSED=$(echo "$STOP_RES" | jq -r '.elapsed_seconds')
 log_info "Ciclo encerrado na API: Status: $FINAL_STATUS, Tempo estudado: ${FINAL_ELAPSED}s"
 log_info "A transação SQL persistiu o ciclo finalizado E inseriu o evento study_cycle.finished na outbox_events!"
 
-# 7. Aguarda o Relay processar
+# 7. Aguarda o Relay publicar e o Analytics projetar (max poll do relay = 5s)
 log_step "7. Aguardando Outbox Relay processar o evento assincronamente..."
-sleep 2
+if curl -sf "${ANALYTICS_API_URL}/readyz" > /dev/null 2>&1; then
+  for _ in $(seq 1 20); do
+    cycles=$(curl -s -H "$AUTH_HEADER" "${ANALYTICS_API_URL}/api/v1/analytics/summary?from=${TODAY}&to=${TODAY}" | jq -r '.completed_cycles // 0')
+    if [ "$cycles" -ge 1 ] 2>/dev/null; then
+      break
+    fi
+    sleep 0.5
+  done
+else
+  sleep 6
+fi
 
 # Exibe logs recentes do relay
 log_info "Últimos logs do container outbox-relay:"
 docker compose logs --tail 10 outbox-relay
 
-# 8. Verificando o evento na fila RabbitMQ
-log_step "8. Inspecionando a fila RabbitMQ '${QUEUE_NAME}'..."
+# 8. Verificando o evento na fila RabbitMQ e na projeção Analytics
+log_step "8. Inspecionando a fila RabbitMQ '${QUEUE_NAME}' e a Analytics API..."
 QUEUE_INFO=$(curl -s -u "${RABBITMQ_USER}:${RABBITMQ_PASS}" "${RABBITMQ_MGMT_URL}/api/queues/%2F/${QUEUE_NAME}")
-MSG_COUNT=$(echo "$QUEUE_INFO" | jq -r '.messages')
-log_info "Total de mensagens prontas na fila durável '${QUEUE_NAME}': $MSG_COUNT"
+MSG_COUNT=$(echo "$QUEUE_INFO" | jq -r '.messages // 0')
+CONSUMER_COUNT=$(echo "$QUEUE_INFO" | jq -r '.consumers // 0')
+log_info "Fila '${QUEUE_NAME}': messages=${MSG_COUNT}, consumers=${CONSUMER_COUNT}"
 
-MSG_PAYLOAD=$(curl -s -u "${RABBITMQ_USER}:${RABBITMQ_PASS}" -X POST "${RABBITMQ_MGMT_URL}/api/queues/%2F/${QUEUE_NAME}/get" \
-  -H "Content-Type: application/json" \
-  -d '{"count":1,"ackmode":"ack_requeue_true","encoding":"auto"}')
+if [ "$MSG_COUNT" -gt 0 ] 2>/dev/null; then
+  MSG_PAYLOAD=$(curl -s -u "${RABBITMQ_USER}:${RABBITMQ_PASS}" -X POST "${RABBITMQ_MGMT_URL}/api/queues/%2F/${QUEUE_NAME}/get" \
+    -H "Content-Type: application/json" \
+    -d '{"count":1,"ackmode":"ack_requeue_true","encoding":"auto"}')
+  log_info "Mensagem inspecionada na fila:"
+  echo "$MSG_PAYLOAD" | jq '.[0] | {routing_key: .routing_key, exchange: .exchange, payload: (.payload | fromjson)}'
+else
+  log_info "Fila vazia porque o analytics-consumer já consumiu e confirmou (ACK) o evento!"
+fi
 
-log_info "Última mensagem inspecionada na fila:"
-echo "$MSG_PAYLOAD" | jq '.[0] | {routing_key: .routing_key, exchange: .exchange, payload: (.payload | fromjson)}'
+if curl -sf "${ANALYTICS_API_URL}/readyz" > /dev/null 2>&1; then
+  SUMMARY_RES=$(curl -s -H "$AUTH_HEADER" "${ANALYTICS_API_URL}/api/v1/analytics/summary?from=${TODAY}&to=${TODAY}")
+  log_info "Resumo projetado na Analytics API (${ANALYTICS_API_URL}/api/v1/analytics/summary):"
+  echo "$SUMMARY_RES" | jq '{studied_seconds, completed_cycles, active_days, streak}'
+fi
 
 # 9. Teste de Tolerância a Falhas: Queda do Broker
 log_step "9. DEMO DE TOLERÂNCIA A FALHAS: Parando o RabbitMQ de propósito..."
 log_warn "Executando: docker compose stop rabbitmq"
 docker compose stop rabbitmq
 
-log_info "RabbitMQ parado. Iniciando e finalizando um segundo ciclo durante a indisponibilidade do broker..."
+log_info "RabbitMQ parado. Iniciando e finalizando um segundo ciclo (Bloco 2) durante a indisponibilidade do broker..."
 
-# Inicia e para um segundo ciclo
+# Inicia e para um segundo ciclo usando o Bloco 2 pendente
 PLAY_RES2=$(curl -s -X POST "${API_URL}/sprints/${SPRINT_ID}/study-cycles/play" \
   -H "Content-Type: application/json" \
   -H "$AUTH_HEADER" \
   -d '{"execution_mode":"bloco_materia","timer_type":"cronometro_livre","planned_duration_seconds":null,"block_task_ids":[]}')
-CYCLE_ID2=$(echo "$PLAY_RES2" | jq -r '.id')
+CYCLE_ID2=$(echo "$PLAY_RES2" | jq -r '.id // empty')
+if [ -z "$CYCLE_ID2" ] || [ "$CYCLE_ID2" = "null" ]; then
+  echo -e "${RED}[ERRO] Falha ao iniciar segundo ciclo: $PLAY_RES2${NC}"
+  docker compose start rabbitmq >/dev/null 2>&1 || true
+  exit 1
+fi
+log_info "Segundo ciclo iniciado (ID: $CYCLE_ID2)"
 sleep 1
 
-curl -s -X POST "${API_URL}/study-cycles/${CYCLE_ID2}/stop" \
+STOP_RES2=$(curl -s -X POST "${API_URL}/study-cycles/${CYCLE_ID2}/stop" \
   -H "Content-Type: application/json" \
   -H "$AUTH_HEADER" \
-  -d '{"reason":"concluido"}' > /dev/null
-
-log_info "Segundo ciclo finalizado e persistido na outbox com o RabbitMQ fora do ar."
+  -d '{"reason":"concluido"}')
+log_info "Segundo ciclo finalizado na API (status: $(echo "$STOP_RES2" | jq -r '.status')) e persistido na outbox com o RabbitMQ fora do ar."
 log_info "Aguardando o relay tentar publicar, falhar com conexão recusada e reagendar o retry..."
-sleep 3
+sleep 6
 
 log_info "Logs do relay demonstrando a falha de conexão e o retry agendado:"
 docker compose logs --tail 6 outbox-relay || true
@@ -203,9 +237,27 @@ log_info "RabbitMQ está saudável!"
 
 log_info "Reiniciando o container outbox-relay para reconexão limpa..."
 docker compose restart outbox-relay
-sleep 3
+
+if curl -sf "${ANALYTICS_API_URL}/readyz" > /dev/null 2>&1; then
+  log_info "Aguardando outbox-relay publicar e analytics-consumer projetar o 2º ciclo..."
+  for _ in $(seq 1 20); do
+    cycles=$(curl -s -H "$AUTH_HEADER" "${ANALYTICS_API_URL}/api/v1/analytics/summary?from=${TODAY}&to=${TODAY}" | jq -r '.completed_cycles // 0')
+    if [ "$cycles" -ge 2 ] 2>/dev/null; then
+      break
+    fi
+    sleep 0.5
+  done
+else
+  sleep 4
+fi
 
 log_info "Logs do relay confirmando a reconexão, recuperação da outbox e publicação bem-sucedida:"
 docker compose logs --tail 10 outbox-relay
+
+if curl -sf "${ANALYTICS_API_URL}/readyz" > /dev/null 2>&1; then
+  SUMMARY_AFTER=$(curl -s -H "$AUTH_HEADER" "${ANALYTICS_API_URL}/api/v1/analytics/summary?from=${TODAY}&to=${TODAY}")
+  log_info "Resumo atualizado na Analytics API após recuperação:"
+  echo "$SUMMARY_AFTER" | jq '{studied_seconds, completed_cycles, active_days, streak}'
+fi
 
 log_step "Demonstração concluída com sucesso! Todos os requisitos da Entrega 2 foram validados."
