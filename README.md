@@ -522,11 +522,16 @@ Na Entrega 2, a inteligência artificial foi usada como copiloto para discutir a
 #### Prompts relevantes da Entrega 2, em ordem cronológica
 
 1. > Como integrar `Play`, `Pause`, `Resume` e `Stop` em `study-cycles` mantendo a arquitetura em camadas e garantindo a emissão do evento na outbox na mesma transação apenas para ciclos finalizados?
-2. > Como mapear todas as tabelas do banco no `dbdiagram` e estruturar a migration `prepare_outbox_relay` com `locked_until` e índices parciais adequados às consultas de polling?
-3. > Como implementar o `outbox-relay` preservando os contratos `Store` e `Publisher`, validando a janela mínima de lease e garantindo `ClaimBatch` com `FOR UPDATE SKIP LOCKED`, fencing por `locked_by`, backoff exponencial com jitter, worker pool limitado e `Publisher Confirms`?
-4. > Como separar o serviço de leitura analítica (`analytics-consumer`, `analytics-api` e `postgres-analytics`) seguindo CQRS com migrations Alembic, idempotência via `processed_events`, lock consultivo por usuário (`pg_advisory_xact_lock`) e testes end-to-end contra RabbitMQ e PostgreSQL?
-5. > Como auditar o `README.md` e os scripts contra o código real para remover benchmarks não medidos, corrigir as variáveis `RELAY_*` para `OUTBOX_*`, medir throughput e speedup reais e registrar limitações conhecidas?
-6. > Por que as métricas projetadas não estavam aparecendo no frontend, por que as sprints expiravam às 21h no horário de Brasília e por que o contador ficava dessincronizado após a meia-noite?
+2. > Por que a interface `OutboxWriter` deve receber `*sqlx.Tx` do repositório de domínio em vez de abrir sua própria transação?
+3. > Como mapear todas as tabelas do banco no `dbdiagram` e estruturar a migration `prepare_outbox_relay` com `locked_until` e índices parciais adequados às consultas de polling?
+4. > Por que `locked_at` sozinho não basta para recuperar trabalho abandonado e por que índices parciais em `pending` e `processing` superam um índice geral por `status`?
+5. > Como garantir que múltiplas instâncias do `outbox-relay` não reivindiquem o mesmo lote (`FOR UPDATE SKIP LOCKED`) e que um worker lento não sobrescreva um evento já recuperado por outra réplica (`ErrLeaseLost`)?
+6. > Por que não manter a transação de `ClaimBatch` aberta enquanto o RabbitMQ confirma a publicação e por que usar um canal AMQP exclusivo por worker em vez de compartilhar um único canal com `sync.Mutex`?
+7. > Como implementar o `outbox-relay` preservando os contratos `Store` e `Publisher`, validando a janela mínima de lease em ondas e garantindo backpressure via `FreeCapacity()`, backoff exponencial com jitter, `mandatory=true` e `Publisher Confirms`?
+8. > Como separar o serviço de leitura analítica (`analytics-consumer`, `analytics-api` e `postgres-analytics`) seguindo CQRS com migrations Alembic, idempotência via `processed_events`, lock consultivo por usuário (`pg_advisory_xact_lock`) e testes end-to-end contra RabbitMQ e PostgreSQL?
+9. > Como medir de forma reproduzível o ganho do paralelismo no `outbox-relay` (`1`, `2`, `4` e `8` workers) e por que o ganho estabiliza entre `4` e `8` workers ou quando `OUTBOX_JOB_BUFFER == OUTBOX_BATCH_SIZE`?
+10. > Como auditar o `README.md` e os scripts contra o código real para remover benchmarks não medidos, corrigir as variáveis `RELAY_*` para `OUTBOX_*`, ajustar `./scripts/demo_outbox.sh` com 2 blocos e registrar limitações conhecidas?
+11. > Por que as métricas projetadas não estavam aparecendo no frontend, por que `analytics-migrations` encerra com `Exited (0)`, por que as sprints expiravam às 21h no horário de Brasília e por que o contador ficava dessincronizado após a meia-noite?
 
 #### Decisões e rastreabilidade da Entrega 2
 
