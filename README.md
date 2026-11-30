@@ -521,12 +521,12 @@ Na Entrega 2, a inteligência artificial foi usada como copiloto para discutir a
 
 #### Prompts relevantes da Entrega 2, em ordem cronológica
 
-1. > *Revisão da transição de `study-cycles` para outbox (`feat/cycles`):* integração de `Play`, `Pause`, `Resume` e `Stop` mantendo arquitetura em camadas e garantindo emissão do evento apenas para ciclos finalizados na mesma transação.
-2. > *Modelagem relacional e `dbdiagram`:* mapeamento completo das tabelas e definição da migration `prepare_outbox_relay` com `locked_until` e índices parciais alinhados às queries de polling.
-3. > *Implementação autônoma por fases do `outbox-relay` (`feat/outbox-relay`):* preservação de contratos `Store`/`Publisher`, validação de janela mínima de lease, `ClaimBatch` com `FOR UPDATE SKIP LOCKED`, `fencing` por `locked_by`, backoff exponencial com jitter, worker pool com canal limitado e `Publisher Confirms`.
-4. > *Construção do serviço CQRS `analytics` (Python / FastAPI / PostgreSQL Analytics / `analytics-consumer`):* separação de banco de leitura (`postgres-analytics`), migrations Alembic, idempotência via `processed_events`, lock consultivo por usuário (`pg_advisory_xact_lock`), endpoints `/api/v1/analytics/*` e verificação end-to-end contra RabbitMQ e PostgreSQL.
-5. > *Auditoria factual do README e scripts (`b49e7a1`):* remoção de benchmarks não medidos, substituição de nomes de variáveis antigas (`RELAY_*`) pelos nomes reais (`OUTBOX_*`), medição real de throughput/speedup e registro explícito de limitações e `t.Skip`.
-6. > *Depuração e integração ponta a ponta com `kotoro-web`:* investigação de métricas ausentes no frontend (adição de `CORSMiddleware` na `analytics-api` e consumo de `useAnalyticsSummaryQuery`), bug de expiração de sprint às 21h BRT (`TZ=America/Sao_Paulo` + `IsPastDateAt` comparando dia civil local) e dessincronização após a meia-noite causada por `useMemo` no período da query.
+1. > Como integrar `Play`, `Pause`, `Resume` e `Stop` em `study-cycles` mantendo a arquitetura em camadas e garantindo a emissão do evento na outbox na mesma transação apenas para ciclos finalizados?
+2. > Como mapear todas as tabelas do banco no `dbdiagram` e estruturar a migration `prepare_outbox_relay` com `locked_until` e índices parciais adequados às consultas de polling?
+3. > Como implementar o `outbox-relay` preservando os contratos `Store` e `Publisher`, validando a janela mínima de lease e garantindo `ClaimBatch` com `FOR UPDATE SKIP LOCKED`, fencing por `locked_by`, backoff exponencial com jitter, worker pool limitado e `Publisher Confirms`?
+4. > Como separar o serviço de leitura analítica (`analytics-consumer`, `analytics-api` e `postgres-analytics`) seguindo CQRS com migrations Alembic, idempotência via `processed_events`, lock consultivo por usuário (`pg_advisory_xact_lock`) e testes end-to-end contra RabbitMQ e PostgreSQL?
+5. > Como auditar o `README.md` e os scripts contra o código real para remover benchmarks não medidos, corrigir as variáveis `RELAY_*` para `OUTBOX_*`, medir throughput e speedup reais e registrar limitações conhecidas?
+6. > Por que as métricas projetadas não estavam aparecendo no frontend, por que as sprints expiravam às 21h no horário de Brasília e por que o contador ficava dessincronizado após a meia-noite?
 
 #### Decisões e rastreabilidade da Entrega 2
 
